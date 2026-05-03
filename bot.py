@@ -1,4 +1,5 @@
 import logging
+import base64
 import json
 import re
 import os
@@ -26,7 +27,7 @@ client = Groq(api_key=GROQ_API_KEY)
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 # Escribe las credenciales en un archivo temporal para gspread
-creds_dict = json.loads(GOOGLE_CREDENTIALS)
+creds_dict = json.loads(base64.b64decode(GOOGLE_CREDENTIALS).decode())
 with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
     json.dump(creds_dict, f)
     creds_path = f.name
