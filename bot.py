@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 GROQ_API_KEY   = os.environ["GROQ_API_KEY"]
 SHEET_ID       = os.environ["SHEET_ID"]
+PRECIO_UNITARIO = 18000   # precio por figurita
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
@@ -188,7 +189,7 @@ Interpreta el mensaje con libertad y responde SOLO con JSON válido, sin texto e
 
 Acciones posibles:
 
-1. {"accion":"agregar_pedido","cliente":"Ana","categoria":"Colegio San Benito","descripcion":"1 figurita","precio":18000,"metodo_pago":"transferencia","fecha_entrega":"15/06"}
+1. {"accion":"agregar_pedido","cliente":"Ana","categoria":"Colegio San Benito","descripcion":"3 figuritas","cantidad":3,"precio":null,"metodo_pago":"transferencia","fecha_entrega":"15/06"}
 2. {"accion":"eliminar_pedido","identificador":"Ana"}
 3. {"accion":"corregir_pedido","identificador":"Ana","campo":"precio","valor":"15000"}
 4. {"accion":"actualizar_estado","identificador":"Ana","nuevo_estado":"listo"}
@@ -202,7 +203,9 @@ Acciones posibles:
    {"accion":"consultar_pedidos","filtro":"todos","valor":""}
 6. {"accion":"otro","respuesta":"Hola! En qué te puedo ayudar?"}
 
-Defaults si no se mencionan: precio=18000, metodo_pago=transferencia, fecha_entrega=por definir, descripcion=figurita personalizada
+cantidad = número de figuritas que pide (default 1).
+precio: SOLO si el cliente menciona un precio explícito (el total que paga). Si NO lo menciona, déjalo en null; el sistema calcula 18000 × cantidad automáticamente.
+Otros defaults si no se mencionan: metodo_pago=transferencia, fecha_entrega=por definir, descripcion=figurita personalizada
 Método de pago: acepta Mach, Itaú, efectivo, transferencia, cualquier banco
 Estados válidos: pendiente, en proceso, listo, entregado
 Campos corregibles: cliente, categoria, descripcion, precio, metodo_pago, fecha_entrega, estado
@@ -236,18 +239,23 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         accion = data.get("accion")
 
         if accion == "agregar_pedido":
+            cantidad     = int(data.get("cantidad") or 1)
+            precio_in    = data.get("precio")
+            precio_dado  = str(precio_in).strip() not in ("", "None", "null")
+            precio       = int(precio_in) if precio_dado else PRECIO_UNITARIO * cantidad
             nid = agregar_pedido(
                 cliente       = data.get("cliente", "Sin nombre"),
                 categoria     = data.get("categoria", "General"),
                 descripcion   = data.get("descripcion", "figurita personalizada"),
-                precio        = int(data.get("precio", 18000)),
+                precio        = precio,
                 metodo_pago   = data.get("metodo_pago", "transferencia"),
                 fecha_entrega = data.get("fecha_entrega", "por definir"),
             )
+            detalle = f" ({cantidad} × ${PRECIO_UNITARIO:,})" if cantidad > 1 and not precio_dado else ""
             msg = (f"✅ Pedido #{nid} registrado!\n"
                    f"👤 {data.get('cliente')}  |  🗂 {data.get('categoria')}\n"
                    f"📝 {data.get('descripcion')}\n"
-                   f"💰 ${int(data.get('precio', 18000)):,} — {data.get('metodo_pago')}\n"
+                   f"💰 ${precio:,}{detalle} — {data.get('metodo_pago')}\n"
                    f"📅 Entrega: {data.get('fecha_entrega')}")
         elif accion == "eliminar_pedido":
             msg = f"🗑 {eliminar_pedido(data['identificador'])}"
