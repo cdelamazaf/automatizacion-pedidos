@@ -28,6 +28,16 @@ gc     = gspread.authorize(creds)
 sheet  = gc.open_by_key(SHEET_ID)
 pedidos_ws = sheet.worksheet("Pedidos")
 
+# Columnas que usa el bot. Se pasan como expected_headers para que gspread
+# no falle si la fila de encabezados tiene celdas vacías o duplicadas.
+EXPECTED_HEADERS = [
+    "ID", "Cliente", "Categoría", "Descripción",
+    "Precio", "Método pago", "Fecha entrega", "Estado",
+]
+
+def get_records():
+    return pedidos_ws.get_all_records(expected_headers=EXPECTED_HEADERS)
+
 # ── Helpers de fecha ──────────────────────────────────────────────────────────
 def parsear_fecha(fecha_str: str):
     if not fecha_str or fecha_str.strip().lower() in ("por definir", ""):
@@ -45,7 +55,7 @@ def parsear_fecha(fecha_str: str):
 
 # ── Helpers Sheets ────────────────────────────────────────────────────────────
 def get_ultimo_id() -> int:
-    records = pedidos_ws.get_all_records()
+    records = get_records()
     if not records:
         return 0
     ids = [int(r["ID"]) for r in records if str(r["ID"]).isdigit()]
@@ -64,7 +74,7 @@ def agregar_pedido(cliente, categoria, descripcion, precio, metodo_pago, fecha_e
 
 
 def eliminar_pedido(identificador: str) -> str:
-    records = pedidos_ws.get_all_records()
+    records = get_records()
     for i, row in enumerate(records, start=2):
         if str(row["ID"]) == identificador.strip() or identificador.lower() in row["Cliente"].lower():
             pedidos_ws.delete_rows(i)
@@ -73,7 +83,7 @@ def eliminar_pedido(identificador: str) -> str:
 
 
 def actualizar_estado(identificador: str, nuevo_estado: str) -> str:
-    records = pedidos_ws.get_all_records()
+    records = get_records()
     for i, row in enumerate(records, start=2):
         if str(row["ID"]) == identificador.strip() or identificador.lower() in row["Cliente"].lower():
             pedidos_ws.update_cell(i, 9, nuevo_estado)
@@ -86,7 +96,7 @@ def corregir_pedido(identificador: str, campo: str, valor: str) -> str:
         "cliente": 3, "categoria": 4, "descripcion": 5,
         "precio": 6, "metodo_pago": 7, "fecha_entrega": 8, "estado": 9
     }
-    records = pedidos_ws.get_all_records()
+    records = get_records()
     for i, row in enumerate(records, start=2):
         if str(row["ID"]) == identificador.strip() or identificador.lower() in row["Cliente"].lower():
             col = campos_columnas.get(campo.lower())
@@ -98,7 +108,7 @@ def corregir_pedido(identificador: str, campo: str, valor: str) -> str:
 
 
 def consultar_pedidos(filtro: str = "todos", valor: str = "") -> str:
-    records = pedidos_ws.get_all_records()
+    records = get_records()
     if not records:
         return "No hay pedidos registrados todavía."
     hoy = datetime.now().date()
@@ -167,7 +177,7 @@ def consultar_pedidos(filtro: str = "todos", valor: str = "") -> str:
 
 
 def get_contexto_sheet() -> str:
-    records = pedidos_ws.get_all_records()
+    records = get_records()
     if not records:
         return "No hay pedidos registrados."
     total      = len(records)
