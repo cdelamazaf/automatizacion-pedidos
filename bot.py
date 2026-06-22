@@ -62,9 +62,30 @@ def get_ultimo_id() -> int:
     return max(ids) if ids else 0
 
 
+def texto_o_default(valor, default: str) -> str:
+    if valor is None:
+        return default
+    texto = str(valor).strip()
+    return texto if texto else default
+
+
+def parsear_precio(valor):
+    if valor is None:
+        return None
+    if isinstance(valor, (int, float)):
+        return int(valor)
+    solo_digitos = re.sub(r"\D", "", str(valor))
+    return int(solo_digitos) if solo_digitos else None
+
+
 def agregar_pedido(cliente, categoria, descripcion, precio, metodo_pago, fecha_entrega) -> int:
     nuevo_id  = get_ultimo_id() + 1
     fecha_reg = datetime.now().strftime("%d/%m/%Y %H:%M")
+    cliente = texto_o_default(cliente, "Sin nombre")
+    categoria = texto_o_default(categoria, "General")
+    descripcion = texto_o_default(descripcion, "figurita personalizada")
+    metodo_pago = texto_o_default(metodo_pago, "transferencia")
+    fecha_entrega = texto_o_default(fecha_entrega, "por definir")
     pedidos_ws.append_row([
         nuevo_id, fecha_reg, cliente.strip().capitalize(),
         categoria.strip().capitalize(), descripcion.strip(),
@@ -230,6 +251,10 @@ Mensaje:
 
 
 def interpretar_mensaje(texto: str) -> dict:
+    pedido_simple = interpretar_pedido_simple(texto)
+    if pedido_simple:
+        return pedido_simple
+
     prompt   = SYSTEM_PROMPT.replace("{contexto}", get_contexto_sheet()).replace("{mensaje}", texto)
     response = client.chat.completions.create(
         model="llama-3.3-70b-versatile",
@@ -238,6 +263,46 @@ def interpretar_mensaje(texto: str) -> dict:
     )
     raw = re.sub(r"```json|```", "", response.choices[0].message.content.strip()).strip()
     return json.loads(raw)
+
+
+def interpretar_pedido_simple(texto: str):
+    lineas = [linea.strip() for linea in texto.splitlines() if linea.strip()]
+    if len(lineas) < 3:
+        return None
+
+    precio = None
+    precio_idx = None
+    for i, linea in enumerate(lineas):
+        if "$" in linea or re.search(r"\b\d{1,3}(?:[.\s]\d{3})+\b", linea):
+            precio = parsear_precio(linea)
+            precio_idx = i
+            break
+
+    entrega = None
+    entrega_idx = None
+    for i, linea in enumerate(lineas):
+        match = re.search(r"\b(?:entrega|retiro)\b[:\s-]*(.+)", linea, flags=re.IGNORECASE)
+        if match:
+            entrega = match.group(1).strip()
+            entrega_idx = i
+            break
+
+    if precio is None or entrega is None:
+        return None
+
+    detalle_lineas = [linea for i, linea in enumerate(lineas) if i not in (0, precio_idx, entrega_idx)]
+    descripcion = " ".join(detalle_lineas) if detalle_lineas else "figurita personalizada"
+
+    return {
+        "accion": "agregar_pedido",
+        "cliente": lineas[0],
+        "categoria": "Personalizado",
+        "descripcion": descripcion,
+        "cantidad": 1,
+        "precio": precio,
+        "metodo_pago": "transferencia",
+        "fecha_entrega": entrega,
+    }
 
 
 # ── Handler ───────────────────────────────────────────────────────────────────
@@ -251,22 +316,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if accion == "agregar_pedido":
             cantidad     = int(data.get("cantidad") or 1)
             precio_in    = data.get("precio")
-            precio_dado  = str(precio_in).strip() not in ("", "None", "null")
-            precio       = int(precio_in) if precio_dado else PRECIO_UNITARIO * cantidad
+            precio_parseado = parsear_precio(precio_in)
+            precio_dado  = precio_parseado is not None
+            precio       = precio_parseado if precio_dado else PRECIO_UNITARIO * cantidad
+            cliente      = texto_o_default(data.get("cliente"), "Sin nombre")
+            categoria    = texto_o_default(data.get("categoria"), "General")
+            descripcion  = texto_o_default(data.get("descripcion"), "figurita personalizada")
+            metodo_pago  = texto_o_default(data.get("metodo_pago"), "transferencia")
+            fecha_entrega = texto_o_default(data.get("fecha_entrega"), "por definir")
             nid = agregar_pedido(
-                cliente       = data.get("cliente", "Sin nombre"),
-                categoria     = data.get("categoria", "General"),
-                descripcion   = data.get("descripcion", "figurita personalizada"),
+                cliente       = cliente,
+                categoria     = categoria,
+                descripcion   = descripcion,
                 precio        = precio,
-                metodo_pago   = data.get("metodo_pago", "transferencia"),
-                fecha_entrega = data.get("fecha_entrega", "por definir"),
+                metodo_pago   = metodo_pago,
+                fecha_entrega = fecha_entrega,
             )
             detalle = f" ({cantidad} × ${PRECIO_UNITARIO:,})" if cantidad > 1 and not precio_dado else ""
             msg = (f"✅ Pedido #{nid} registrado!\n"
-                   f"👤 {data.get('cliente')}  |  🗂 {data.get('categoria')}\n"
-                   f"📝 {data.get('descripcion')}\n"
-                   f"💰 ${precio:,}{detalle} — {data.get('metodo_pago')}\n"
-                   f"📅 Entrega: {data.get('fecha_entrega')}")
+                   f"👤 {cliente}  |  🗂 {categoria}\n"
+                   f"📝 {descripcion}\n"
+                   f"💰 ${precio:,}{detalle} — {metodo_pago}\n"
+                   f"📅 Entrega: {fecha_entrega}")
         elif accion == "eliminar_pedido":
             msg = f"🗑 {eliminar_pedido(data['identificador'])}"
         elif accion == "corregir_pedido":
