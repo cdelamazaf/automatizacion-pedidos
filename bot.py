@@ -27,6 +27,7 @@ creds  = Credentials.from_service_account_file("credentials.json", scopes=SCOPES
 gc     = gspread.authorize(creds)
 sheet  = gc.open_by_key(SHEET_ID)
 pedidos_ws = sheet.worksheet("Pedidos")
+hoja_activa = pedidos_ws.title
 
 # Columnas que usa el bot. Se pasan como expected_headers para que gspread
 # no falle si la fila de encabezados tiene celdas vacías o duplicadas.
@@ -37,6 +38,37 @@ EXPECTED_HEADERS = [
 
 def get_records():
     return pedidos_ws.get_all_records(expected_headers=EXPECTED_HEADERS)
+
+
+def describir_hoja_actual() -> str:
+    return f"{hoja_activa} (posicion {pedidos_ws.index})"
+
+
+def seleccionar_hoja(referencia: str) -> str:
+    global pedidos_ws, hoja_activa
+
+    ref = texto_o_default(referencia, "").strip()
+    if not ref:
+        return "Dime que hoja quieres usar, por ejemplo: hoja 2 o Pedidos."
+
+    match_numero = re.search(r"\b(?:hoja|pagina|pestana)?\s*(\d+)\b", ref, flags=re.IGNORECASE)
+    if match_numero:
+        numero = int(match_numero.group(1))
+        hojas = sheet.worksheets()
+        if 1 <= numero <= len(hojas):
+            pedidos_ws = hojas[numero - 1]
+            hoja_activa = pedidos_ws.title
+            return f"Ahora estoy usando la hoja {numero}: {hoja_activa}"
+        return f"No encontre la hoja {numero}. El archivo tiene {len(hojas)} hoja(s)."
+
+    for ws in sheet.worksheets():
+        if ws.title.lower() == ref.lower():
+            pedidos_ws = ws
+            hoja_activa = ws.title
+            return f"Ahora estoy usando la hoja: {hoja_activa}"
+
+    nombres = ", ".join(ws.title for ws in sheet.worksheets())
+    return f"No encontre la hoja '{referencia}'. Hojas disponibles: {nombres}"
 
 # ── Helpers de fecha ──────────────────────────────────────────────────────────
 def parsear_fecha(fecha_str: str):
@@ -200,7 +232,7 @@ def consultar_pedidos(filtro: str = "todos", valor: str = "") -> str:
 def get_contexto_sheet() -> str:
     records = get_records()
     if not records:
-        return "No hay pedidos registrados."
+        return f"Hoja actual: {describir_hoja_actual()}.\nNo hay pedidos registrados."
     total      = len(records)
     pendientes = sum(1 for r in records if r["Estado"].lower() == "pendiente")
     en_proceso = sum(1 for r in records if r["Estado"].lower() == "en proceso")
@@ -208,7 +240,8 @@ def get_contexto_sheet() -> str:
     categorias = list({r["Categoría"] for r in records})
     ultimos    = records[-5:] if len(records) >= 5 else records
     resumen    = " | ".join([f"#{r['ID']} {r['Cliente']} ({r['Categoría']}) ${r['Precio']} entrega:{r['Fecha entrega']}" for r in ultimos])
-    return (f"Hoy es {datetime.now().strftime('%d/%m/%Y')}. Total: {total} | Pendientes: {pendientes} | "
+    return (f"Hoja actual: {describir_hoja_actual()}.\n"
+            f"Hoy es {datetime.now().strftime('%d/%m/%Y')}. Total: {total} | Pendientes: {pendientes} | "
             f"En proceso: {en_proceso} | Listos: {listos} | Categorías: {', '.join(categorias)}\n"
             f"Últimos pedidos: {resumen}")
 
@@ -232,7 +265,9 @@ Acciones posibles:
    {"accion":"consultar_pedidos","filtro":"cliente","valor":"Ana"}
    {"accion":"consultar_pedidos","filtro":"pendiente_cobro","valor":""}
    {"accion":"consultar_pedidos","filtro":"todos","valor":""}
-6. {"accion":"otro","respuesta":"Hola! En qué te puedo ayudar?"}
+6. {"accion":"cambiar_hoja","hoja":"2"}
+   {"accion":"cambiar_hoja","hoja":"Pedidos"}
+7. {"accion":"otro","respuesta":"Hola! En qué te puedo ayudar?"}
 
 cantidad = número de figuritas que pide (default 1).
 precio: SOLO si el cliente menciona un precio explícito (el total que paga). Si NO lo menciona, déjalo en null; el sistema calcula 18000 × cantidad automáticamente.
@@ -251,6 +286,10 @@ Mensaje:
 
 
 def interpretar_mensaje(texto: str) -> dict:
+    cambio_hoja = interpretar_cambio_hoja(texto)
+    if cambio_hoja:
+        return cambio_hoja
+
     pedido_simple = interpretar_pedido_simple(texto)
     if pedido_simple:
         return pedido_simple
@@ -263,6 +302,20 @@ def interpretar_mensaje(texto: str) -> dict:
     )
     raw = re.sub(r"```json|```", "", response.choices[0].message.content.strip()).strip()
     return json.loads(raw)
+
+
+def interpretar_cambio_hoja(texto: str):
+    patrones = [
+        r"\b(?:cambia|cambiar|cambialo|cámbialo|usar|usa|trabaja|trabajar|pon|selecciona|ve)\b.*\b(?:hoja|pagina|página|pestana|pestaña)\s+([\w\s-]+)",
+        r"\b(?:hoja|pagina|página|pestana|pestaña)\s+(\d+)\b",
+    ]
+    for patron in patrones:
+        match = re.search(patron, texto, flags=re.IGNORECASE)
+        if match:
+            hoja = match.group(1).strip()
+            hoja = re.sub(r"\b(?:del|de la|de el|excel|sheet|google|archivo)\b.*$", "", hoja, flags=re.IGNORECASE).strip()
+            return {"accion": "cambiar_hoja", "hoja": hoja}
+    return None
 
 
 def interpretar_pedido_simple(texto: str):
@@ -344,6 +397,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg = f"✏️ {corregir_pedido(data['identificador'], data['campo'], str(data['valor']))}"
         elif accion == "actualizar_estado":
             msg = f"✏️ {actualizar_estado(data['identificador'], data['nuevo_estado'])}"
+        elif accion == "cambiar_hoja":
+            msg = seleccionar_hoja(str(data.get("hoja", "")))
         elif accion == "consultar_pedidos":
             msg = consultar_pedidos(filtro=data.get("filtro", "todos"), valor=data.get("valor", ""))
         else:
