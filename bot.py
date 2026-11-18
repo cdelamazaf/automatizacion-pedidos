@@ -1,8 +1,10 @@
+import asyncio
 import logging
 import json
 import re
 import os
 from telegram import Update
+from telegram.constants import ChatAction
 from telegram.ext import Application, MessageHandler, filters, ContextTypes
 from groq import Groq
 import gspread
@@ -13,6 +15,7 @@ from datetime import datetime, timedelta
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 GROQ_API_KEY   = os.environ["GROQ_API_KEY"]
 SHEET_ID       = os.environ["SHEET_ID"]
+WHISPER_MODEL  = os.environ.get("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
 PRECIO_UNITARIO = 18000   # precio por figurita
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -36,6 +39,17 @@ EXPECTED_HEADERS = [
     "Precio", "Método pago", "Fecha entrega", "Estado",
 ]
 
+HEADERS_ROW = [
+    "ID", "Fecha registro", "Cliente", "Categoría", "Descripción",
+    "Precio", "Método pago", "Fecha entrega", "Estado",
+]
+DATOS_IMPORTANTES_PEDIDO = {
+    "cliente": "Para quien es el pedido?",
+    "descripcion": "Que hay que hacer en el pedido?",
+    "fecha_entrega": "Para que fecha es la entrega?",
+}
+
+
 def get_records():
     return pedidos_ws.get_all_records(expected_headers=EXPECTED_HEADERS)
 
@@ -44,28 +58,50 @@ def describir_hoja_actual() -> str:
     return f"{hoja_activa} (posicion {pedidos_ws.index})"
 
 
-def seleccionar_hoja(referencia: str) -> str:
-    global pedidos_ws, hoja_activa
-
+def buscar_hoja(referencia: str):
     ref = texto_o_default(referencia, "").strip()
     if not ref:
-        return "Dime que hoja quieres usar, por ejemplo: hoja 2 o Pedidos."
+        return None, None, None
 
     match_numero = re.search(r"\b(?:hoja|pagina|pestana)?\s*(\d+)\b", ref, flags=re.IGNORECASE)
     if match_numero:
         numero = int(match_numero.group(1))
         hojas = sheet.worksheets()
         if 1 <= numero <= len(hojas):
-            pedidos_ws = hojas[numero - 1]
-            hoja_activa = pedidos_ws.title
-            return f"Ahora estoy usando la hoja {numero}: {hoja_activa}"
-        return f"No encontre la hoja {numero}. El archivo tiene {len(hojas)} hoja(s)."
+            return hojas[numero - 1], numero, None
+        return None, numero, f"Hoja {numero}"
 
     for ws in sheet.worksheets():
         if ws.title.lower() == ref.lower():
-            pedidos_ws = ws
-            hoja_activa = ws.title
-            return f"Ahora estoy usando la hoja: {hoja_activa}"
+            return ws, None, None
+
+    return None, None, ref
+
+
+def activar_hoja(ws, numero=None) -> str:
+    global pedidos_ws, hoja_activa
+
+    pedidos_ws = ws
+    hoja_activa = ws.title
+    if numero:
+        return f"Ahora estoy usando la hoja {numero}: {hoja_activa}"
+    return f"Ahora estoy usando la hoja: {hoja_activa}"
+
+
+def crear_y_activar_hoja(nombre: str) -> str:
+    ws = sheet.add_worksheet(title=nombre, rows=1000, cols=len(HEADERS_ROW))
+    ws.update("A1:I1", [HEADERS_ROW])
+    return activar_hoja(ws)
+
+
+def seleccionar_hoja(referencia: str) -> str:
+    ref = texto_o_default(referencia, "").strip()
+    if not ref:
+        return "Dime que hoja quieres usar, por ejemplo: hoja 2 o Pedidos."
+
+    ws, numero, _ = buscar_hoja(ref)
+    if ws:
+        return activar_hoja(ws, numero)
 
     nombres = ", ".join(ws.title for ws in sheet.worksheets())
     return f"No encontre la hoja '{referencia}'. Hojas disponibles: {nombres}"
@@ -108,6 +144,50 @@ def parsear_precio(valor):
         return int(valor)
     solo_digitos = re.sub(r"\D", "", str(valor))
     return int(solo_digitos) if solo_digitos else None
+
+
+def es_respuesta_afirmativa(texto: str) -> bool:
+    return texto.strip().lower() in ("si", "sí", "s", "ok", "dale", "confirmo", "crear", "creala", "créala")
+
+
+def es_respuesta_negativa(texto: str) -> bool:
+    return texto.strip().lower() in ("no", "n", "cancelar", "cancela")
+
+
+def campos_faltantes_pedido(data: dict) -> list:
+    faltantes = []
+    for campo in DATOS_IMPORTANTES_PEDIDO:
+        valor = texto_o_default(data.get(campo), "")
+        if valor.lower() in ("sin nombre", "figurita personalizada", "por definir", "general"):
+            faltantes.append(campo)
+    return faltantes
+
+
+def guardar_pedido_desde_data(data: dict) -> str:
+    cantidad = int(data.get("cantidad") or 1)
+    precio_in = data.get("precio")
+    precio_parseado = parsear_precio(precio_in)
+    precio_dado = precio_parseado is not None
+    precio = precio_parseado if precio_dado else PRECIO_UNITARIO * cantidad
+    cliente = texto_o_default(data.get("cliente"), "Sin nombre")
+    categoria = texto_o_default(data.get("categoria"), "General")
+    descripcion = texto_o_default(data.get("descripcion"), "figurita personalizada")
+    metodo_pago = texto_o_default(data.get("metodo_pago"), "transferencia")
+    fecha_entrega = texto_o_default(data.get("fecha_entrega"), "por definir")
+    nid = agregar_pedido(
+        cliente=cliente,
+        categoria=categoria,
+        descripcion=descripcion,
+        precio=precio,
+        metodo_pago=metodo_pago,
+        fecha_entrega=fecha_entrega,
+    )
+    detalle = f" ({cantidad} × ${PRECIO_UNITARIO:,})" if cantidad > 1 and not precio_dado else ""
+    return (f"✅ Pedido #{nid} registrado!\n"
+            f"👤 {cliente}  |  🗂 {categoria}\n"
+            f"📝 {descripcion}\n"
+            f"💰 ${precio:,}{detalle} — {metodo_pago}\n"
+            f"📅 Entrega: {fecha_entrega}")
 
 
 def agregar_pedido(cliente, categoria, descripcion, precio, metodo_pago, fecha_entrega) -> int:
@@ -358,65 +438,93 @@ def interpretar_pedido_simple(texto: str):
     }
 
 
-# ── Handler ───────────────────────────────────────────────────────────────────
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    texto = update.message.text
-    logging.info(f"Mensaje: {texto}")
+# ── Audio / Voz (Groq Whisper) ───────────────────────────────────────────────
+WHISPER_PROMPT = (
+    "Pedidos en español de Chile de figuritas y manualidades. "
+    "Métodos de pago: transferencia, Mach, Itaú, efectivo, BancoEstado."
+)
+
+
+def transcribir_audio(audio_bytes: bytes, nombre_archivo: str = "nota_voz.ogg") -> str:
+    if nombre_archivo.lower().endswith(".oga"):
+        nombre_archivo = nombre_archivo[:-4] + ".ogg"
+    transcription = client.audio.transcriptions.create(
+        file=(nombre_archivo, audio_bytes),
+        model=WHISPER_MODEL,
+        language="es",
+        prompt=WHISPER_PROMPT,
+        temperature=0,
+    )
+    texto = transcription if isinstance(transcription, str) else getattr(transcription, "text", "")
+    return (texto or "").strip()
+
+
+def procesar_texto(texto: str) -> str:
     try:
         data   = interpretar_mensaje(texto)
         accion = data.get("accion")
 
         if accion == "agregar_pedido":
-            cantidad     = int(data.get("cantidad") or 1)
-            precio_in    = data.get("precio")
-            precio_parseado = parsear_precio(precio_in)
-            precio_dado  = precio_parseado is not None
-            precio       = precio_parseado if precio_dado else PRECIO_UNITARIO * cantidad
-            cliente      = texto_o_default(data.get("cliente"), "Sin nombre")
-            categoria    = texto_o_default(data.get("categoria"), "General")
-            descripcion  = texto_o_default(data.get("descripcion"), "figurita personalizada")
-            metodo_pago  = texto_o_default(data.get("metodo_pago"), "transferencia")
-            fecha_entrega = texto_o_default(data.get("fecha_entrega"), "por definir")
-            nid = agregar_pedido(
-                cliente       = cliente,
-                categoria     = categoria,
-                descripcion   = descripcion,
-                precio        = precio,
-                metodo_pago   = metodo_pago,
-                fecha_entrega = fecha_entrega,
-            )
-            detalle = f" ({cantidad} × ${PRECIO_UNITARIO:,})" if cantidad > 1 and not precio_dado else ""
-            msg = (f"✅ Pedido #{nid} registrado!\n"
-                   f"👤 {cliente}  |  🗂 {categoria}\n"
-                   f"📝 {descripcion}\n"
-                   f"💰 ${precio:,}{detalle} — {metodo_pago}\n"
-                   f"📅 Entrega: {fecha_entrega}")
+            return guardar_pedido_desde_data(data)
         elif accion == "eliminar_pedido":
-            msg = f"🗑 {eliminar_pedido(data['identificador'])}"
+            return f"🗑 {eliminar_pedido(data['identificador'])}"
         elif accion == "corregir_pedido":
-            msg = f"✏️ {corregir_pedido(data['identificador'], data['campo'], str(data['valor']))}"
+            return f"✏️ {corregir_pedido(data['identificador'], data['campo'], str(data['valor']))}"
         elif accion == "actualizar_estado":
-            msg = f"✏️ {actualizar_estado(data['identificador'], data['nuevo_estado'])}"
+            return f"✏️ {actualizar_estado(data['identificador'], data['nuevo_estado'])}"
         elif accion == "cambiar_hoja":
-            msg = seleccionar_hoja(str(data.get("hoja", "")))
+            return seleccionar_hoja(str(data.get("hoja", "")))
         elif accion == "consultar_pedidos":
-            msg = consultar_pedidos(filtro=data.get("filtro", "todos"), valor=data.get("valor", ""))
+            return consultar_pedidos(filtro=data.get("filtro", "todos"), valor=data.get("valor", ""))
         else:
-            msg = data.get("respuesta", "En qué te puedo ayudar?")
+            return data.get("respuesta", "En qué te puedo ayudar?")
 
     except json.JSONDecodeError:
-        msg = "Ups, no entendí bien. Puedes repetirlo?"
+        return "Ups, no entendí bien. Puedes repetirlo?"
     except Exception as e:
         logging.error(f"Error: {e}")
-        msg = f"Ocurrió un error: {str(e)}"
+        return f"Ocurrió un error: {str(e)}"
 
+
+# ── Handlers ──────────────────────────────────────────────────────────────────
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    texto = update.message.text
+    logging.info(f"Mensaje: {texto}")
+    msg = await asyncio.to_thread(procesar_texto, texto)
     await update.message.reply_text(msg)
+
+
+async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    media = update.message.voice or update.message.audio
+    if not media:
+        return
+
+    await update.message.chat.send_action(ChatAction.TYPING)
+
+    try:
+        tg_file = await context.bot.get_file(media.file_id)
+        audio_bytes = bytes(await tg_file.download_as_bytearray())
+        nombre_archivo = getattr(media, "file_name", None) or "nota_voz.ogg"
+        texto = await asyncio.to_thread(transcribir_audio, audio_bytes, nombre_archivo)
+    except Exception as e:
+        logging.error(f"Error transcribiendo audio: {e}")
+        await update.message.reply_text("No pude procesar la nota de voz 😅 ¿Puedes intentar de nuevo?")
+        return
+
+    logging.info(f"Audio transcrito: {texto}")
+    if not texto:
+        await update.message.reply_text("No alcancé a escuchar bien el audio 😅 ¿Puedes repetirlo?")
+        return
+
+    respuesta = await asyncio.to_thread(procesar_texto, texto)
+    await update.message.reply_text(f"🎙️ \"{texto}\"\n\n{respuesta}")
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main():
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
     logging.info("Bot corriendo...")
     app.run_polling()
 
