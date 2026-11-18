@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 GROQ_API_KEY   = os.environ["GROQ_API_KEY"]
 SHEET_ID       = os.environ["SHEET_ID"]
+GROQ_MODEL     = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
 WHISPER_MODEL  = os.environ.get("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
 PRECIO_UNITARIO = 18000   # precio por figurita
 
@@ -376,9 +377,10 @@ def interpretar_mensaje(texto: str) -> dict:
 
     prompt   = SYSTEM_PROMPT.replace("{contexto}", get_contexto_sheet()).replace("{mensaje}", texto)
     response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model=GROQ_MODEL,
         messages=[{"role": "user", "content": prompt}],
-        temperature=0
+        temperature=0,
+        response_format={"type": "json_object"},
     )
     raw = re.sub(r"```json|```", "", response.choices[0].message.content.strip()).strip()
     return json.loads(raw)
