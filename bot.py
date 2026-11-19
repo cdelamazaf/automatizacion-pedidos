@@ -291,63 +291,80 @@ def corregir_pedido(identificador: str, campo: str, valor: str) -> str:
     return f"No encontré ningún pedido de '{identificador}'"
 
 
-def consultar_pedidos_detalle(filtro: str = "todos", valor: str = ""):
+PEDIDOS_POR_PAGINA = 6
+
+
+def recortar_telegram(texto: str, limite: int = 3900) -> str:
+    if len(texto) <= limite:
+        return texto
+    return texto[:limite - 40].rstrip() + "\n\n… (lista acortada por límite de Telegram)"
+
+
+def _paginar_lista(titulo: str, resultados: list, pagina: int = 0, mas_recientes_primero: bool = False):
+    items = list(reversed(resultados)) if mas_recientes_primero else list(resultados)
+    total = len(items)
+    total_paginas = max(1, (total + PEDIDOS_POR_PAGINA - 1) // PEDIDOS_POR_PAGINA)
+    pagina = max(0, min(pagina, total_paginas - 1))
+    inicio = pagina * PEDIDOS_POR_PAGINA
+    visibles = items[inicio:inicio + PEDIDOS_POR_PAGINA]
+
+    sufijo_pag = f" (pág. {pagina + 1}/{total_paginas})" if total_paginas > 1 else ""
+    lineas = [f"📋 {titulo}{sufijo_pag}:"]
+    for r in visibles:
+        lineas.append(f"\n#{r['ID']} — {r['Cliente']} | {r['Categoría']}\n"
+                     f"   {r['Descripción']}\n   💰 ${precio_entero(r['Precio']):,} ({r['Método pago']}) | 📅 {r['Fecha entrega']} | {r['Estado']}")
+    return recortar_telegram("\n".join(lineas)), visibles, pagina, total_paginas
+
+
+def consultar_pedidos_detalle(filtro: str = "todos", valor: str = "", pagina: int = 0):
     records = get_records()
     if not records:
-        return "No hay pedidos registrados todavía.", []
+        return "No hay pedidos registrados todavía.", [], 0, 1
     hoy = datetime.now().date()
 
     if filtro == "proximo":
-        con_fecha = [(r, parsear_fecha(r["Fecha entrega"])) for r in records]
-        con_fecha = [(r, f) for r, f in con_fecha if f and f >= hoy and r["Estado"].lower() != "entregado"]
+        con_fecha = [(r, parsear_fecha(str(r.get("Fecha entrega", "")))) for r in records]
+        con_fecha = [(r, f) for r, f in con_fecha if f and f >= hoy and str(r.get("Estado", "")).lower() != "entregado"]
         if not con_fecha:
-            return "No hay pedidos con fecha definida próximamente.", []
+            return "No hay pedidos con fecha definida próximamente.", [], 0, 1
         con_fecha.sort(key=lambda x: x[1])
         r, _ = con_fecha[0]
-        return formatear_tarjeta_pedido(r, titulo=f"📅 Próximo pedido (#{r['ID']})"), [r]
+        return formatear_tarjeta_pedido(r, titulo=f"📅 Próximo pedido (#{r['ID']})"), [r], 0, 1
 
     elif filtro == "proximos_n":
         n = int(valor) if valor and valor.isdigit() else 3
-        con_fecha = [(r, parsear_fecha(r["Fecha entrega"])) for r in records]
-        con_fecha = [(r, f) for r, f in con_fecha if f and f >= hoy and r["Estado"].lower() != "entregado"]
+        con_fecha = [(r, parsear_fecha(str(r.get("Fecha entrega", "")))) for r in records]
+        con_fecha = [(r, f) for r, f in con_fecha if f and f >= hoy and str(r.get("Estado", "")).lower() != "entregado"]
         con_fecha.sort(key=lambda x: x[1])
         seleccionados = [r for r, _ in con_fecha[:n]]
         if not seleccionados:
-            return "No hay pedidos con fecha definida próximamente.", []
-        lineas = [f"📋 Próximos {n} pedidos:"]
-        for r in seleccionados:
-            lineas.append(f"\n#{r['ID']} — {r['Cliente']} | {r['Categoría']}\n"
-                         f"   {r['Descripción']}\n   💰 ${precio_entero(r['Precio']):,} ({r['Método pago']}) | 📅 {r['Fecha entrega']} | {r['Estado']}")
-        return "\n".join(lineas), seleccionados
+            return "No hay pedidos con fecha definida próximamente.", [], 0, 1
+        return _paginar_lista(f"Próximos {n} pedidos", seleccionados, pagina=pagina, mas_recientes_primero=False)
 
     elif filtro == "proxima_semana":
         fin = hoy + timedelta(days=7)
-        resultados = [(r, parsear_fecha(r["Fecha entrega"])) for r in records]
-        resultados = [(r, f) for r, f in resultados if f and hoy <= f <= fin and r["Estado"].lower() != "entregado"]
+        resultados = [(r, parsear_fecha(str(r.get("Fecha entrega", "")))) for r in records]
+        resultados = [(r, f) for r, f in resultados if f and hoy <= f <= fin and str(r.get("Estado", "")).lower() != "entregado"]
         resultados.sort(key=lambda x: x[1])
         seleccionados = [r for r, _ in resultados]
         if not seleccionados:
-            return "No hay pedidos para la próxima semana.", []
-        lineas = [f"📅 Pedidos próxima semana ({len(seleccionados)}):"]
-        for r in seleccionados:
-            lineas.append(f"\n#{r['ID']} — {r['Cliente']} | {r['Categoría']}\n"
-                         f"   {r['Descripción']}\n   💰 ${precio_entero(r['Precio']):,} ({r['Método pago']}) | 📅 {r['Fecha entrega']} | {r['Estado']}")
-        return "\n".join(lineas), seleccionados
+            return "No hay pedidos para la próxima semana.", [], 0, 1
+        return _paginar_lista(f"Pedidos próxima semana ({len(seleccionados)})", seleccionados, pagina=pagina, mas_recientes_primero=False)
 
     elif filtro == "activos":
-        resultados = [r for r in records if r["Estado"].lower() != "entregado"]
+        resultados = [r for r in records if str(r.get("Estado", "")).strip().lower() != "entregado"]
         titulo = f"Pedidos pendientes / activos ({len(resultados)})"
     elif filtro == "categoria":
-        resultados = [r for r in records if valor.lower() in r["Categoría"].lower()]
+        resultados = [r for r in records if valor.lower() in str(r.get("Categoría", "")).lower()]
         titulo = f"Pedidos de {valor.capitalize()}"
     elif filtro == "estado":
-        resultados = [r for r in records if r["Estado"].lower() == valor.lower()]
+        resultados = [r for r in records if str(r.get("Estado", "")).strip().lower() == valor.lower()]
         titulo = f"Pedidos '{valor}'"
     elif filtro == "cliente":
-        resultados = [r for r in records if valor.lower() in r["Cliente"].lower()]
+        resultados = [r for r in records if valor.lower() in str(r.get("Cliente", "")).lower()]
         titulo = f"Pedidos de {valor.capitalize()}"
     elif filtro == "pendiente_cobro":
-        resultados = [r for r in records if r["Estado"].lower() in ("listo", "pendiente", "en proceso")]
+        resultados = [r for r in records if str(r.get("Estado", "")).strip().lower() in ("listo", "pendiente", "en proceso")]
         total_cobrar = sum(precio_entero(r.get("Precio")) for r in resultados)
         titulo = f"Pedidos por cobrar ({len(resultados)}) — Total: ${total_cobrar:,}"
     else:
@@ -356,17 +373,13 @@ def consultar_pedidos_detalle(filtro: str = "todos", valor: str = ""):
 
     if not resultados:
         if filtro in ("activos", "pendiente_cobro"):
-            return "No tienes pedidos pendientes 🎉", []
-        return "No encontré pedidos para ese filtro.", []
-    lineas = [f"📋 {titulo}:"]
-    for r in resultados:
-        lineas.append(f"\n#{r['ID']} — {r['Cliente']} | {r['Categoría']}\n"
-                     f"   {r['Descripción']}\n   💰 ${precio_entero(r['Precio']):,} ({r['Método pago']}) | 📅 {r['Fecha entrega']} | {r['Estado']}")
-    return "\n".join(lineas), resultados
+            return "No tienes pedidos pendientes 🎉", [], 0, 1
+        return "No encontré pedidos para ese filtro.", [], 0, 1
+    return _paginar_lista(titulo, resultados, pagina=pagina, mas_recientes_primero=True)
 
 
 def consultar_pedidos(filtro: str = "todos", valor: str = "") -> str:
-    texto, _ = consultar_pedidos_detalle(filtro=filtro, valor=valor)
+    texto, _, _, _ = consultar_pedidos_detalle(filtro=filtro, valor=valor)
     return texto
 
 
@@ -563,11 +576,11 @@ def botones_pedido(pedido_id, estado: str = "pendiente") -> InlineKeyboardMarkup
     return InlineKeyboardMarkup([fila1, fila2])
 
 
-def botones_confirmar_borrado(pedido_id, origen: str = "card", filtro: str = "") -> InlineKeyboardMarkup:
+def botones_confirmar_borrado(pedido_id, origen: str = "card", filtro: str = "", pagina: int = 0) -> InlineKeyboardMarkup:
     pid = str(pedido_id).strip()
     if origen == "list":
-        cb_ok = f"list_del_ok:{filtro}:{pid}"
-        cb_no = f"list_del_no:{filtro}"
+        cb_ok = f"ldo:{filtro}:{pagina}:{pid}"
+        cb_no = f"ldn:{filtro}:{pagina}"
     else:
         cb_ok = f"card_del_ok:{pid}"
         cb_no = f"card_del_no:{pid}"
@@ -577,19 +590,16 @@ def botones_confirmar_borrado(pedido_id, origen: str = "card", filtro: str = "")
     ]])
 
 
-def botones_lista_pedidos(registros: list, filtro: str):
+def botones_lista_pedidos(registros: list, filtro: str, pagina: int = 0, total_paginas: int = 1):
     if not registros:
         return None
-    if len(registros) == 1:
+    if len(registros) == 1 and total_paginas == 1:
         r = registros[0]
         return botones_pedido(r["ID"], r.get("Estado", "pendiente"))
     if filtro not in FILTROS_REFRESCABLES:
         return None
 
-    activos = [r for r in registros if str(r.get("Estado", "")).strip().lower() != "entregado"][:6]
-    if not activos:
-        return None
-
+    activos = [r for r in registros if str(r.get("Estado", "")).strip().lower() != "entregado"]
     filas = []
     for r in activos:
         pid = str(r["ID"]).strip()
@@ -598,34 +608,44 @@ def botones_lista_pedidos(registros: list, filtro: str):
         est = str(r.get("Estado", "")).strip().lower()
         if est == "listo":
             filas.append([
-                InlineKeyboardButton(f"📦 Entregado #{pid} {cliente_corto}", callback_data=f"list_est:{filtro}:{pid}:entregado"),
-                InlineKeyboardButton("🗑", callback_data=f"list_del_ask:{filtro}:{pid}"),
+                InlineKeyboardButton(f"📦 Entregado #{pid} {cliente_corto}", callback_data=f"le:{filtro}:{pagina}:{pid}:entregado"),
+                InlineKeyboardButton("🗑", callback_data=f"lda:{filtro}:{pagina}:{pid}"),
             ])
         else:
             filas.append([
-                InlineKeyboardButton(f"✅ Listo #{pid} {cliente_corto}", callback_data=f"list_est:{filtro}:{pid}:listo"),
-                InlineKeyboardButton("📦 Entregar", callback_data=f"list_est:{filtro}:{pid}:entregado"),
-                InlineKeyboardButton("🗑", callback_data=f"list_del_ask:{filtro}:{pid}"),
+                InlineKeyboardButton(f"✅ Listo #{pid} {cliente_corto}", callback_data=f"le:{filtro}:{pagina}:{pid}:listo"),
+                InlineKeyboardButton("📦 Entregar", callback_data=f"le:{filtro}:{pagina}:{pid}:entregado"),
+                InlineKeyboardButton("🗑", callback_data=f"lda:{filtro}:{pagina}:{pid}"),
             ])
-    return InlineKeyboardMarkup(filas)
+
+    if total_paginas > 1:
+        nav = []
+        if pagina > 0:
+            nav.append(InlineKeyboardButton("⬅️ Anterior", callback_data=f"lp:{filtro}:{pagina - 1}"))
+        nav.append(InlineKeyboardButton(f"{pagina + 1} / {total_paginas}", callback_data="noop"))
+        if pagina < total_paginas - 1:
+            nav.append(InlineKeyboardButton("Siguiente ➡️", callback_data=f"lp:{filtro}:{pagina + 1}"))
+        filas.append(nav)
+
+    return InlineKeyboardMarkup(filas) if filas else None
 
 
 def procesar_texto(texto: str):
-    limpio = texto.strip()
-    if limpio == BTN_SEMANA:
-        msg, regs = consultar_pedidos_detalle("proxima_semana")
-        return msg, botones_lista_pedidos(regs, "proxima_semana")
-    if limpio == BTN_PENDIENTES:
-        msg, regs = consultar_pedidos_detalle("activos")
-        return msg, botones_lista_pedidos(regs, "activos")
-    if limpio == BTN_POR_COBRAR:
-        msg, regs = consultar_pedidos_detalle("pendiente_cobro")
-        return msg, botones_lista_pedidos(regs, "pendiente_cobro")
-    if limpio == BTN_EXCEL:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("📊 Abrir Google Sheets", url=url_excel())]])
-        return f"📊 Hoja activa: {hoja_activa}\nToca el botón para abrir el Excel:", kb
-
     try:
+        limpio = texto.strip()
+        if limpio == BTN_SEMANA:
+            msg, regs, pag, total_p = consultar_pedidos_detalle("proxima_semana")
+            return msg, botones_lista_pedidos(regs, "proxima_semana", pag, total_p)
+        if limpio == BTN_PENDIENTES:
+            msg, regs, pag, total_p = consultar_pedidos_detalle("activos")
+            return msg, botones_lista_pedidos(regs, "activos", pag, total_p)
+        if limpio == BTN_POR_COBRAR:
+            msg, regs, pag, total_p = consultar_pedidos_detalle("pendiente_cobro")
+            return msg, botones_lista_pedidos(regs, "pendiente_cobro", pag, total_p)
+        if limpio == BTN_EXCEL:
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("📊 Abrir Google Sheets", url=url_excel())]])
+            return f"📊 Hoja activa: {hoja_activa}\nToca el botón para abrir el Excel:", kb
+
         data   = interpretar_mensaje(texto)
         accion = data.get("accion")
 
@@ -643,8 +663,8 @@ def procesar_texto(texto: str):
         elif accion == "consultar_pedidos":
             filtro = data.get("filtro", "todos")
             valor  = data.get("valor", "")
-            msg, regs = consultar_pedidos_detalle(filtro=filtro, valor=valor)
-            return msg, botones_lista_pedidos(regs, filtro)
+            msg, regs, pag, total_p = consultar_pedidos_detalle(filtro=filtro, valor=valor)
+            return msg, botones_lista_pedidos(regs, filtro, pag, total_p)
         else:
             return data.get("respuesta", "En qué te puedo ayudar?"), None
 
@@ -657,14 +677,15 @@ def procesar_texto(texto: str):
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
 async def enviar_con_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, texto: str, inline_kb=None):
+    texto_seguro = recortar_telegram(texto)
     if inline_kb is not None:
-        await update.message.reply_text(texto, reply_markup=inline_kb)
+        await update.message.reply_text(texto_seguro, reply_markup=inline_kb)
         if not context.chat_data.get("menu_mostrado"):
             context.chat_data["menu_mostrado"] = True
             await update.message.reply_text("👇 También tienes el menú rápido abajo.", reply_markup=MENU_PRINCIPAL)
     else:
         context.chat_data["menu_mostrado"] = True
-        await update.message.reply_text(texto, reply_markup=MENU_PRINCIPAL)
+        await update.message.reply_text(texto_seguro, reply_markup=MENU_PRINCIPAL)
 
 
 async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -753,32 +774,41 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 await query.edit_message_reply_markup(reply_markup=None)
 
-        elif tipo == "list_est" and len(partes) == 4:
-            filtro, pid, nuevo_estado = partes[1], partes[2], partes[3]
-            res = await asyncio.to_thread(actualizar_estado, pid, nuevo_estado)
-            msg, regs = await asyncio.to_thread(consultar_pedidos_detalle, filtro)
-            await query.answer(res)
-            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro))
+        elif tipo == "lp" and len(partes) == 3:
+            filtro, pagina = partes[1], int(partes[2])
+            msg, regs, pag, total_p = await asyncio.to_thread(consultar_pedidos_detalle, filtro, "", pagina)
+            await query.answer()
+            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro, pag, total_p))
 
-        elif tipo == "list_del_ask" and len(partes) == 3:
-            filtro, pid = partes[1], partes[2]
+        elif tipo == "le" and len(partes) == 5:
+            filtro, pagina, pid, nuevo_estado = partes[1], int(partes[2]), partes[3], partes[4]
+            res = await asyncio.to_thread(actualizar_estado, pid, nuevo_estado)
+            msg, regs, pag, total_p = await asyncio.to_thread(consultar_pedidos_detalle, filtro, "", pagina)
+            await query.answer(res)
+            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro, pag, total_p))
+
+        elif tipo == "lda" and len(partes) == 4:
+            filtro, pagina, pid = partes[1], int(partes[2]), partes[3]
             await query.answer(f"¿Seguro que quieres borrar el pedido #{pid}?")
             await query.edit_message_reply_markup(
-                reply_markup=botones_confirmar_borrado(pid, "list", filtro)
+                reply_markup=botones_confirmar_borrado(pid, "list", filtro, pagina)
             )
 
-        elif tipo == "list_del_ok" and len(partes) == 3:
-            filtro, pid = partes[1], partes[2]
+        elif tipo == "ldo" and len(partes) == 4:
+            filtro, pagina, pid = partes[1], int(partes[2]), partes[3]
             res = await asyncio.to_thread(eliminar_pedido, pid)
-            msg, regs = await asyncio.to_thread(consultar_pedidos_detalle, filtro)
+            msg, regs, pag, total_p = await asyncio.to_thread(consultar_pedidos_detalle, filtro, "", pagina)
             await query.answer(res)
-            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro))
+            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro, pag, total_p))
 
-        elif tipo == "list_del_no" and len(partes) == 2:
-            filtro = partes[1]
-            msg, regs = await asyncio.to_thread(consultar_pedidos_detalle, filtro)
+        elif tipo == "ldn" and len(partes) == 3:
+            filtro, pagina = partes[1], int(partes[2])
+            msg, regs, pag, total_p = await asyncio.to_thread(consultar_pedidos_detalle, filtro, "", pagina)
             await query.answer("Borrado cancelado")
-            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro))
+            await query.edit_message_text(msg, reply_markup=botones_lista_pedidos(regs, filtro, pag, total_p))
+
+        elif tipo == "noop":
+            await query.answer()
 
         else:
             await query.answer()
