@@ -1,32 +1,42 @@
-# 🌸 Floreria Bot
+# 📦 Automatización de Pedidos
 
-Bot de Telegram con IA para gestionar pedidos de un negocio de figuritas y manualidades. Interpreta mensajes en lenguaje natural, registra pedidos en Google Sheets y responde consultas sobre el negocio.
+Bot de Telegram con IA para gestionar pedidos de un negocio de figuritas y manualidades a pedido. Interpreta mensajes de **texto y notas de voz** en lenguaje natural, registra y actualiza pedidos en **Google Sheets**, ofrece **botones rápidos** y responde consultas sobre el negocio.
 
 ---
 
 ## ¿Qué puede hacer?
 
-Tu mamá le escribe al bot en Telegram como si fuera un mensaje normal y el bot entiende y actúa:
+Puedes escribirle o mandarle una **nota de voz** al bot en Telegram como si fuera un mensaje normal y el bot entiende y actúa:
 
-| Mensaje | Acción |
+| Mensaje (texto o nota de voz) | Acción |
 |---|---|
 | "la señora Ana pidió una figurita del Colegio San Benito" | Registra el pedido con precio estándar ($18.000) |
-| "María pidió 2 de Frozen para el 20, paga por Mach" | Registra con método de pago Mach |
+| "María pidió 2 de Frozen para el 20/11, paga por Mach" | Registra con cantidad, fecha y método de pago Mach |
 | "el pedido de Ana está listo" | Cambia el estado en el sheet |
 | "cambia el precio de Ana a 15000" | Corrige el pedido |
 | "elimina el pedido de Pedro" | Borra el pedido del sheet |
 | "cuántos pedidos de Frozen tengo" | Consulta por categoría |
 | "cuál es el próximo pedido" | Muestra el más cercano por fecha |
 | "qué tengo para la próxima semana" | Lista pedidos de los próximos 7 días |
-| "cuánto me deben" | Muestra pedidos sin entregar |
+| "cuánto me deben" | Muestra pedidos por cobrar y el total |
+| "cambia a hoja 2" / "usa la hoja Pedidos" | Cambia la pestaña activa del Google Sheet |
+
+### Menú fijo y botones rápidos
+- **`/start` o `/menu`** muestra un menú fijo en la parte inferior con 4 accesos directos:
+  - `📅 Esta semana` — entregas de los próximos 7 días
+  - `📋 Pendientes` — pedidos activos paginados de a 6
+  - `💰 Por cobrar` — pedidos pendientes con el total acumulado
+  - `📊 Abrir Excel` — botón directo a la pestaña activa de Google Sheets
+- Cada pedido registrado y cada lista incluyen botones táctiles para marcar **`🔧 En proceso`**, **`✅ Listo`**, **`📦 Entregado`**, **`🗑 Borrar`** (con confirmación) y navegar páginas (**`⬅️ Anterior`** / **`Siguiente ➡️`**).
 
 ---
 
 ## Stack
 
 - **Python** — lenguaje principal
-- **python-telegram-bot** — conexión con Telegram
-- **Groq (Llama 3.3 70b)** — IA para interpretar mensajes en lenguaje natural
+- **python-telegram-bot** — conexión con Telegram (texto, audios, comandos y botones)
+- **Groq (`openai/gpt-oss-20b`)** — IA para interpretar mensajes en lenguaje natural
+- **Groq Whisper (`whisper-large-v3-turbo`)** — transcripción de notas de voz y audios en español
 - **gspread** — lectura y escritura en Google Sheets
 - **Railway** — hosting del bot 24/7
 
@@ -35,11 +45,12 @@ Tu mamá le escribe al bot en Telegram como si fuera un mensaje normal y el bot 
 ## Estructura del proyecto
 
 ```
-floreria-bot/
+automatizacion-pedidos/
 ├── bot.py              # Código principal del bot
-├── credentials.json    # Credenciales de Google (no compartir)
+├── credentials.json    # Credenciales de Google (mantener privadas)
 ├── requirements.txt    # Dependencias Python
-├── railway.json        # Configuración de Railway
+├── railway.json        # Configuración de despliegue en Railway
+├── .gitignore          # Archivos excluidos de Git
 └── README.md
 ```
 
@@ -50,8 +61,8 @@ floreria-bot/
 ### 1. Clonar el repo
 
 ```bash
-git clone https://github.com/cdelamazaf/floreria-bot-.git
-cd floreria-bot-
+git clone https://github.com/cdelamazaf/automatizacion-pedidos.git
+cd automatizacion-pedidos
 ```
 
 ### 2. Instalar dependencias
@@ -62,7 +73,7 @@ pip install -r requirements.txt
 
 ### 3. Configurar variables de entorno
 
-Crea un archivo `.env` o exporta las variables en la terminal:
+Obligatorias:
 
 ```bash
 export TELEGRAM_TOKEN="tu_token_de_telegram"
@@ -70,16 +81,24 @@ export GROQ_API_KEY="tu_key_de_groq"
 export SHEET_ID="el_id_de_tu_google_sheet"
 ```
 
-O en Windows:
+Opcionales (para cambiar los modelos de Groq sin editar código):
+
 ```bash
-set TELEGRAM_TOKEN=tu_token_de_telegram
-set GROQ_API_KEY=tu_key_de_groq
-set SHEET_ID=el_id_de_tu_google_sheet
+export GROQ_MODEL="openai/gpt-oss-20b"
+export GROQ_WHISPER_MODEL="whisper-large-v3-turbo"
 ```
 
-### 4. Agregar credentials.json
+En Windows (PowerShell):
 
-Descarga el archivo de credenciales de Google Cloud (cuenta de servicio) y ponlo en la raíz del proyecto con el nombre `credentials.json`.
+```powershell
+$env:TELEGRAM_TOKEN="tu_token_de_telegram"
+$env:GROQ_API_KEY="tu_key_de_groq"
+$env:SHEET_ID="el_id_de_tu_google_sheet"
+```
+
+### 4. Agregar `credentials.json`
+
+Descarga el archivo JSON de tu cuenta de servicio desde Google Cloud y ponlo en la raíz del proyecto con el nombre `credentials.json`.
 
 ### 5. Configurar Google Sheets
 
@@ -89,7 +108,7 @@ Crea un Google Sheet con una pestaña llamada **Pedidos** y estos encabezados en
 ID | Fecha registro | Cliente | Categoría | Descripción | Precio | Método pago | Fecha entrega | Estado
 ```
 
-Comparte el sheet con el email de la cuenta de servicio (está en `credentials.json` en el campo `client_email`), dándole permisos de **Editor**.
+Comparte el sheet con el email de la cuenta de servicio (campo `client_email` de `credentials.json`) dándole permisos de **Editor**.
 
 ### 6. Correr el bot
 
@@ -101,13 +120,14 @@ python bot.py
 
 ## Deploy en Railway
 
-1. Sube el código a GitHub (sin el `credentials.json` si el repo es público)
-2. Entra a [railway.app](https://railway.app) → New Project → Deploy from GitHub
+1. Sube el código a GitHub (si el repo es público, no subas `credentials.json`).
+2. Entra a [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub** y selecciona `automatizacion-pedidos`.
 3. Agrega las variables de entorno en la sección **Variables**:
    - `TELEGRAM_TOKEN`
    - `GROQ_API_KEY`
    - `SHEET_ID`
-4. El bot corre solo 24/7
+   - *(Opcionales)* `GROQ_MODEL`, `GROQ_WHISPER_MODEL`
+4. Railway instala `requirements.txt` y ejecuta `python bot.py` automáticamente 24/7.
 
 ---
 
@@ -123,7 +143,7 @@ python bot.py
 
 ## Valores por defecto
 
-- **Precio:** $18.000
+- **Precio unitario:** $18.000
 - **Método de pago:** transferencia
 - **Fecha de entrega:** por definir
 - **Estado inicial:** pendiente
@@ -132,17 +152,14 @@ python bot.py
 
 ## Métodos de pago reconocidos
 
-Acepta cualquier forma natural: transferencia, Mach, Itaú, efectivo, o cualquier banco que se mencione.
+Acepta cualquier forma natural: transferencia, Mach, Itaú, BancoEstado, efectivo, o cualquier banco que se mencione.
 
 ---
 
-## Migrar a Render (gratis para siempre)
+## Alternativa de hosting: Render
 
-Cuando se acaben los créditos de Railway:
-
-1. Entra a [render.com](https://render.com) → New Web Service
-2. Conecta el repo de GitHub
+1. Entra a [render.com](https://render.com) → **New Background Worker** (o Web Service)
+2. Conecta el repo `automatizacion-pedidos`
 3. Build Command: `pip install -r requirements.txt`
 4. Start Command: `python bot.py`
-5. Agrega las variables de entorno
-6. Deploy
+5. Agrega las variables de entorno y despliega
