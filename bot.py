@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import logging
 import json
 import re
@@ -41,7 +42,20 @@ client = Groq(api_key=GROQ_API_KEY)
 
 # ── Google Sheets ─────────────────────────────────────────────────────────────
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-creds  = Credentials.from_service_account_file("credentials.json", scopes=SCOPES)
+
+
+def cargar_credenciales():
+    # En Railway: variable GOOGLE_CREDENTIALS (JSON directo o en base64).
+    # En local: archivo credentials.json (no se sube al repo).
+    raw = os.environ.get("GOOGLE_CREDENTIALS", "").strip()
+    if raw:
+        if not raw.startswith("{"):
+            raw = base64.b64decode(raw).decode()
+        return Credentials.from_service_account_info(json.loads(raw), scopes=SCOPES)
+    return Credentials.from_service_account_file("credentials.json", scopes=SCOPES)
+
+
+creds  = cargar_credenciales()
 gc     = gspread.authorize(creds)
 sheet  = gc.open_by_key(SHEET_ID)
 pedidos_ws = sheet.worksheet("Pedidos")
