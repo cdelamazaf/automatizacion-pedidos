@@ -47,7 +47,6 @@ Puedes escribirle o mandarle una **nota de voz** al bot en Telegram como si fuer
 ```
 automatizacion-pedidos/
 ├── bot.py              # Código principal del bot
-├── credentials.json    # Credenciales de Google (mantener privadas)
 ├── requirements.txt    # Dependencias Python
 ├── railway.json        # Configuración de despliegue en Railway
 ├── .gitignore          # Archivos excluidos de Git
@@ -96,9 +95,25 @@ $env:GROQ_API_KEY="tu_key_de_groq"
 $env:SHEET_ID="el_id_de_tu_google_sheet"
 ```
 
-### 4. Agregar `credentials.json`
+### 4. Credenciales de Google
 
-Descarga el archivo JSON de tu cuenta de servicio desde Google Cloud y ponlo en la raíz del proyecto con el nombre `credentials.json`.
+El bot se conecta a Google Sheets con una **cuenta de servicio**:
+
+1. En [Google Cloud Console](https://console.cloud.google.com) crea un proyecto y activa la **Google Sheets API**.
+2. Ve a **IAM y administración → Cuentas de servicio**, crea una cuenta y en la pestaña **Claves** elige **Agregar clave → Crear clave nueva → JSON**.
+
+El bot busca las credenciales en este orden:
+
+- **Variable `GOOGLE_CREDENTIALS`** con el contenido del JSON (tal cual o en base64). Es la forma recomendada para Railway u otro hosting.
+- **Archivo `credentials.json`** en la raíz del proyecto. Cómodo para correrlo en local; ya está en `.gitignore`.
+
+> ⚠️ Nunca subas `credentials.json` a GitHub. Si se te escapa, borra esa clave en Google Cloud y crea una nueva.
+
+Para pasar el JSON a base64 (una sola línea, fácil de pegar):
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("credentials.json")) | Set-Clipboard
+```
 
 ### 5. Configurar Google Sheets
 
@@ -120,12 +135,13 @@ python bot.py
 
 ## Deploy en Railway
 
-1. Sube el código a GitHub (si el repo es público, no subas `credentials.json`).
+1. Sube el código a GitHub (sin `credentials.json`).
 2. Entra a [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub** y selecciona `automatizacion-pedidos`.
 3. Agrega las variables de entorno en la sección **Variables**:
    - `TELEGRAM_TOKEN`
    - `GROQ_API_KEY`
    - `SHEET_ID`
+   - `GOOGLE_CREDENTIALS` — el contenido de tu JSON de cuenta de servicio (ver paso 4 del setup)
    - *(Opcionales)* `GROQ_MODEL`, `GROQ_WHISPER_MODEL`
 4. Railway instala `requirements.txt` y ejecuta `python bot.py` automáticamente 24/7.
 
@@ -162,4 +178,4 @@ Acepta cualquier forma natural: transferencia, Mach, Itaú, BancoEstado, efectiv
 2. Conecta el repo `automatizacion-pedidos`
 3. Build Command: `pip install -r requirements.txt`
 4. Start Command: `python bot.py`
-5. Agrega las variables de entorno y despliega
+5. Agrega las mismas variables de entorno (incluida `GOOGLE_CREDENTIALS`) y despliega

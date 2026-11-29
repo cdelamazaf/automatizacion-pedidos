@@ -684,9 +684,12 @@ def procesar_texto(texto: str):
 
     except json.JSONDecodeError:
         return "Ups, no entendí bien. Puedes repetirlo?", None
-    except Exception as e:
-        logging.error(f"Error: {e}")
-        return f"Ocurrió un error: {str(e)}", None
+    except gspread.exceptions.APIError:
+        logging.exception("Error de Google Sheets procesando: %r", texto)
+        return "No pude conectarme con el Excel 😅 Espera un minuto y vuelve a intentarlo.", None
+    except Exception:
+        logging.exception("Error procesando: %r", texto)
+        return "Algo salió mal y no pude hacerlo 😅 ¿Puedes intentarlo de nuevo con otras palabras?", None
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
@@ -730,8 +733,8 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         audio_bytes = bytes(await tg_file.download_as_bytearray())
         nombre_archivo = getattr(media, "file_name", None) or "nota_voz.ogg"
         texto = await asyncio.to_thread(transcribir_audio, audio_bytes, nombre_archivo)
-    except Exception as e:
-        logging.error(f"Error transcribiendo audio: {e}")
+    except Exception:
+        logging.exception("Error transcribiendo audio")
         await update.message.reply_text("No pude procesar la nota de voz 😅 ¿Puedes intentar de nuevo?")
         return
 
@@ -833,9 +836,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             logging.error(f"Error Telegram callback: {e}")
             await query.answer("No pude actualizar el mensaje.", show_alert=True)
-    except Exception as e:
-        logging.error(f"Error en callback: {e}")
-        await query.answer("Ocurrió un error al actualizar.", show_alert=True)
+    except Exception:
+        logging.exception("Error en callback: %s", query.data)
+        await query.answer("No pude actualizar el pedido 😅 Intenta de nuevo en un momento.", show_alert=True)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
